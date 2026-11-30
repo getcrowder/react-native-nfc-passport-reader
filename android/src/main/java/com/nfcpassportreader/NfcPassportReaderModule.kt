@@ -204,8 +204,9 @@ class NfcPassportReaderModule(reactContext: ReactApplicationContext) :
               bacKey = null
               aaChallengeBase64 = null
               disableForegroundDispatchIfNeeded()
-            } catch (e: Exception) {
-              reject(e)
+            } catch (e: Throwable) {
+              // Un LinkageError de jmrtd/BouncyCastle no es Exception: sin esto mata el proceso.
+              reject(e as? Exception ?: NfcReadException("READ_FAILED", e.toString(), e))
             }
           }
         } else {
