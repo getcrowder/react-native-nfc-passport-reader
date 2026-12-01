@@ -171,7 +171,12 @@ class NfcPassportReader: NSObject {
         default:
           errorCode = "READ_FAILED"
         }
-        reject(errorCode, "Error reading passport: \(error.errorDescription ?? error.localizedDescription)", error)
+        var userInfo: [String: Any] = [:]
+        if case .ResponseError(_, let sw1, let sw2) = error {
+          userInfo["sw"] = String(format: "%02X%02X", sw1, sw2)
+        }
+        let nsError = NSError(domain: "NfcPassportReader", code: 0, userInfo: userInfo)
+        reject(errorCode, "Error reading passport: \(error.errorDescription ?? error.localizedDescription)", nsError)
       } catch {
         reject("READ_FAILED", "Error reading passport: \(error.localizedDescription)", error)
       }

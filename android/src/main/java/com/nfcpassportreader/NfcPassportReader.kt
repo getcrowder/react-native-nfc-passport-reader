@@ -16,9 +16,22 @@ import org.jmrtd.lds.icao.DG15File
 import java.io.ByteArrayInputStream
 import java.security.SecureRandom
 
-class NfcReadException(val errorCode: String, message: String, cause: Throwable? = null) : Exception(message, cause)
+class NfcReadException(
+  val errorCode: String,
+  message: String,
+  cause: Throwable? = null,
+  val sw: Int? = null
+) : Exception(message, cause)
 
 class NfcPassportReader {
+  // Once the tag is gone, isConnected can throw "Tag ... is out of date" instead of returning false.
+  private fun isTagConnected(isoDep: IsoDep): Boolean =
+    try {
+      isoDep.isConnected
+    } catch (e: SecurityException) {
+      false
+    }
+
   fun readPassport(
     isoDep: IsoDep,
     bacKey: BACKeySpec,
@@ -170,6 +183,14 @@ class NfcPassportReader {
       var aaSignatureBase64: String? = null
       var aaChallengeUsedBase64: String? = null
 
+      // A chip refusal leaves AA as failed and the read completes (identity decides); a lost tag
+      // aborts instead, or a genuine document would be rejected because the phone moved.
+      fun abortIfTagLost(e: Exception) {
+        if (!isTagConnected(isoDep)) {
+          throw NfcReadException("TAG_LOST", "Connection lost during Active Authentication: ${e.message}", e)
+        }
+      }
+
       if (!skipAA) {
         try {
           Log.d("NFC_DEBUG", "Attempting Active Authentication...")
@@ -191,13 +212,17 @@ class NfcPassportReader {
               activeAuthPassed = true
               Log.d("NFC_DEBUG", "Active Authentication SUCCEEDED")
             } catch (e: Exception) {
+              abortIfTagLost(e)
               Log.d("NFC_DEBUG", "Active Authentication FAILED: ${e.message}")
               activeAuthPassed = false
             }
           } else {
             Log.d("NFC_DEBUG", "DG15 present but no AA challenge found")
           }
+        } catch (e: NfcReadException) {
+          throw e
         } catch (e: Exception) {
+          abortIfTagLost(e)
           Log.d("NFC_DEBUG", "DG15 not available: ${e.message}")
           // activeAuthPassed remains null — AA not evaluable
         }
@@ -228,6 +253,7 @@ class NfcPassportReader {
         msg.contains("Mutual authentication failed", ignoreCase = true) ||
         msg.contains("6300") ||
         msg.contains("6985") -> "INVALID_MRZ_KEY"
+        !isTagConnected(isoDep) -> "TAG_LOST"
         // Tag lost / connection error
         msg.contains("Tag was lost", ignoreCase = true) ||
         msg.contains("IOException", ignoreCase = true) ||
@@ -235,7 +261,12 @@ class NfcPassportReader {
         else -> "READ_FAILED"
       }
 
-      throw NfcReadException(errorCode, "Card service error during passport reading: $msg", e)
+      throw NfcReadException(
+        errorCode,
+        "Card service error during passport reading: $msg",
+        e,
+        e.sw.takeIf { it != CardServiceException.SW_NONE }
+      )
     } catch (e: NfcReadException) {
       throw e
     } catch (e: java.io.IOException) {
@@ -245,6 +276,9 @@ class NfcPassportReader {
     } catch (e: Exception) {
       Log.d("NFC_DEBUG", "General exception during NFC reading: ${e.message}")
       e.printStackTrace()
+      if (!isTagConnected(isoDep)) {
+        throw NfcReadException("TAG_LOST", "Connection lost during passport reading: ${e.message}", e)
+      }
       throw NfcReadException("READ_FAILED", "Failed to read passport data: ${e.message}", e)
     }
   }

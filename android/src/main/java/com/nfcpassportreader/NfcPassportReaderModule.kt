@@ -15,6 +15,7 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import com.facebook.react.bridge.ActivityEventListener
+import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -237,7 +238,10 @@ class NfcPassportReaderModule(reactContext: ReactApplicationContext) :
         }
       }
     }
-    _promise?.reject(code, e.message, e)
+    val userInfo = (e as? NfcReadException)?.sw?.let { sw ->
+      Arguments.createMap().apply { putString("sw", String.format("%04X", sw and 0xFFFF)) }
+    }
+    _promise?.reject(code, e.message, e, userInfo)
     _promise = null
     isProcessingTag = false
     disableForegroundDispatchIfNeeded()
