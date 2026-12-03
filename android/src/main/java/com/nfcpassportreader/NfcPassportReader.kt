@@ -24,6 +24,11 @@ class NfcReadException(
 ) : Exception(message, cause)
 
 class NfcPassportReader {
+  private companion object {
+    // Android's default presence check runs every 125 ms.
+    const val PRESENCE_CHECK_WAIT_MS = 300L
+  }
+
   // Once the tag is gone, isConnected can throw "Tag ... is out of date" instead of returning false.
   private fun isTagConnected(isoDep: IsoDep): Boolean =
     try {
@@ -31,6 +36,17 @@ class NfcPassportReader {
     } catch (e: SecurityException) {
       false
     }
+
+  // A chip that refuses a command answers with a status word; scuba raises a failed transceive
+  // without one. Null when no card exception is involved.
+  private fun statusWordOf(e: Throwable): Int? {
+    var cause: Throwable? = e
+    while (cause != null) {
+      if (cause is CardServiceException) return cause.sw
+      cause = cause.cause
+    }
+    return null
+  }
 
   fun readPassport(
     isoDep: IsoDep,
@@ -185,9 +201,19 @@ class NfcPassportReader {
 
       // A chip refusal leaves AA as failed and the read completes (identity decides); a lost tag
       // aborts instead, or a genuine document would be rejected because the phone moved.
+      fun tagLost(e: Exception) =
+        NfcReadException("TAG_LOST", "Connection lost during Active Authentication: ${e.message}", e)
+
+      // isConnected keeps answering true right after a failed transceive: the NFC stack only
+      // notices the tag is gone on its next presence check, so wait for one before asking.
       fun abortIfTagLost(e: Exception) {
+        val sw = statusWordOf(e)
+        if (sw != null && sw != CardServiceException.SW_NONE) {
+          return
+        }
+        Thread.sleep(PRESENCE_CHECK_WAIT_MS)
         if (!isTagConnected(isoDep)) {
-          throw NfcReadException("TAG_LOST", "Connection lost during Active Authentication: ${e.message}", e)
+          throw tagLost(e)
         }
       }
 
@@ -212,6 +238,9 @@ class NfcPassportReader {
               activeAuthPassed = true
               Log.d("NFC_DEBUG", "Active Authentication SUCCEEDED")
             } catch (e: Exception) {
+              if (statusWordOf(e) == CardServiceException.SW_NONE) {
+                throw tagLost(e)
+              }
               abortIfTagLost(e)
               Log.d("NFC_DEBUG", "Active Authentication FAILED: ${e.message}")
               activeAuthPassed = false
